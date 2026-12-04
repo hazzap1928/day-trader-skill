@@ -1434,6 +1434,21 @@ def news_sell_end(text, outcome):
     return text + "\n\n" + words.get(outcome, esc(outcome))
 
 
+def hexworld_sell_question(ask):
+    """The "sell it?" request in short, for the HexWorld dashboard: plain text, no money, the same words every
+    time for one request (so it keeps its id there), and the day (so the next day's request is a new one)."""
+    return ("Sell %s? The reason I bought it looks broken. Asked %s; the details are on Telegram. Approve sells "
+            "it soon after the US market next opens. Reject keeps it."
+            % (plain(company(ask["symbol"])), short_day(ask.get("day") or "?")))
+
+
+def hexworld_answered(ask, outcome):
+    return join(["\U0001f5fa <b>Answered on HexWorld: %s</b>" % ("Approved" if outcome == "approved" else "Rejected"),
+                 "%s: %s" % (company(ask["symbol"]),
+                             "it will be sold soon after the US market next opens. Its safety net stays until then."
+                             if outcome == "approved" else "keeping it, with its safety net.")])
+
+
 SELL_TAP = {"approved": "Approved: it will be sold soon after the market next opens.",
             "rejected": "Rejected: keeping it.",
             "expired": "That question is from an earlier day: nothing done. I ask again if it still looks broken.",

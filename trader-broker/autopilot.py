@@ -92,6 +92,7 @@ evidence = _load("trader-broker", "evidence")
 allocation = _load("trader-broker", "allocation")
 heartbeat = _load("trader-broker", "heartbeat")
 wallpaper = _load("trader-broker", "wallpaper")
+hexworld = _load("trader-broker", "hexworld")
 KRONOS_BUDGET = 9 * 60          # seconds of Kronos shadow verdicts a cycle at most (it never blocks a trade)
 KRONOS_NEEDS = 300              # one verdict takes about this long on this Mac: none starts with less time left
 tk = t212.ticket_module()
@@ -316,6 +317,7 @@ class Pilot(object):
         self.state = self._load_state()
         self.hb = heartbeat.Heartbeat(None)     # main() gives serve the outside check's address (HEALTHCHECK_URL)
         self.wp = wallpaper.Reporter(None, None)   # main() gives serve the wallpaper address and key (.env)
+        self.hx = hexworld.Reporter(None, None, None, None)   # main() gives serve HexWorld's details (.env)
         M.use(self.sd)
 
     # ------------------------------------------------------------ files
@@ -976,6 +978,92 @@ class Pilot(object):
         elif res == "failed" and self.hb.fails == 1:
             self.say("heartbeat: the ping to the outside check failed; trying again every 5 minutes")
         self.wallpaper()
+        self.hexworld()
+
+    # ------------------------------------------------------------ HexWorld (status only; trader-broker/hexworld.py)
+
+    def hexworld(self):
+        """The status on the owner's HexWorld dashboard: every 10 minutes and whenever it changes. While a
+        "sell it?" request that went to Telegram is open, the same question is shown there (re-reported with
+        the same words, so it keeps its id) and the owner's answer is looked for on every pass. It adds no
+        question and decides nothing. Never raises."""
+        hx = self.hx
+        if not hx.on:
+            return
+        try:
+            ask = self.hx_open_ask()
+            if ask is not None:
+                return self.hx_question(ask)
+            changed = hx.ask is not None             # answered on Telegram, or expired: clear the island now
+            hx.ask = hx.qid = None
+            state, activity = self.hx_status()
+            if changed or hx.due() or hx.last != (state, activity):
+                hx.report(state, activity)
+        except Exception as e:
+            self.say("hexworld: status not worked out (%s); carrying on" % type(e).__name__)
+
+    def hx_open_ask(self):
+        """The oldest "sell it?" request that has gone to Telegram and has no answer yet, or None."""
+        for a in self.news().load_asks(self.sd)["asks"]:
+            if a.get("status") == "pending" and a.get("sent") and a.get("id") != self.hx.skip:
+                return a
+        return None
+
+    def hx_status(self):
+        """(state, activity) now: paused on a holdings mismatch means "needs you"; otherwise by the clock."""
+        holdings = mod("trader-broker", "holdings")
+        if self.pause_on_mismatch() and holdings.paused(self.sd):
+            return "needs_you", hexworld.PAUSED
+        ny = _ny()
+        trading = bool(mod("trader-alerts", "alerts").trading_day(ny.date())[0])
+        done = bool(self.state.get("summary_sent")) and self.state.get("day") == ny.date().isoformat()
+        return hexworld.status_at(datetime.datetime.fromtimestamp(_now()), ny, trading, done)
+
+    def hx_question(self, ask):
+        hx = self.hx
+        if hx.ask != ask["id"] or hx.qid is None or hx.due():
+            reply = hx.report("needs_you", hexworld.ASK_ACTIVITY, question=M.hexworld_sell_question(ask), wait=True)
+            if reply is None:
+                return
+            if hx.ask != ask["id"]:
+                self.say("hexworld: showing the question: sell %s?" % ask["symbol"])
+            hx.ask, hx.qid = ask["id"], reply.get("question_id")
+        if not hx.qid:
+            return
+        got = hx.check() or {}
+        if got.get("question_id") == hx.qid and got.get("answer") in ("approve", "reject"):
+            self.hx_answer(ask, got["answer"] == "approve")
+
+    def hx_answer(self, ask, approve):
+        """The owner's Approve or Reject pressed on HexWorld: the same step as the tap on Telegram
+        (news_ideas.answer, which acts once only), then a note on Telegram so that request is not left open."""
+        try:
+            outcome, done = self.news().answer(self.sd, ask["id"], ask["nonce"], approve)
+        except Exception as e:
+            self.hx.skip = ask["id"]                 # not tried again: Telegram still answers it
+            self.say("hexworld: the answer to sell request %s could not be acted on (%s); answer on Telegram"
+                     % (ask["id"], t212.scrub(e, self.client._secrets)))
+            return
+        if outcome in ("approved", "rejected"):
+            self.say("sell request %s (%s): %s by you on HexWorld" % (ask["id"], done["symbol"], outcome))
+            try:
+                self.phone.edit(done.get("message_id"), M.news_sell_end(M.news_sell_ask(done), outcome))
+            except phone_mod.PhoneError as e:
+                self.say("could not update the phone message: %s" % e)
+            phone_mod.push(self.sd, M.hexworld_answered(done, outcome), phone=self.phone)
+        else:
+            self.say("hexworld: an answer to sell request %s came too late (%s): nothing done" % (ask["id"], outcome))
+        self.hx.ask = self.hx.qid = None
+        self.hx.at = None                            # the next pass reports working or asleep: the island clears
+
+    def hx_step(self, activity):
+        """A fresh "working" line before a long step, so the check-in promise does not lapse. Never while a
+        question is open (a "working" report would clear it). Never raises."""
+        try:
+            if self.hx.on and self.hx.ask is None and self.hx_open_ask() is None:
+                self.hx.report("working", activity)
+        except Exception:
+            pass
 
     def wallpaper(self, force=False, last_trade=None, positions=None):
         """The desktop wallpaper's status (trader-broker/wallpaper.py): every 15 minutes, and at once after a
@@ -1360,6 +1448,7 @@ class Pilot(object):
 
     def send_summary(self):
         """The closing report (trader-broker/report.py), and today's value for the morning briefing."""
+        self.hx_step(hexworld.EVENING)
         self.drift_scan()                         # a missed 15:35 scan runs now, so the report can show it
         self.record_day()
         report = mod("trader-broker", "report")
@@ -2070,6 +2159,7 @@ def main(argv=None, environ=None):
         problems = check_ready(cfg, client.env, phone)
         if problems and a.cmd == "serve" and phone is not None:
             wallpaper_reporter(a.state_dir, environ, client, lambda text: None).stopped()   # not trading
+            hexworld.Reporter(*hexworld.address(environ)).report("needs_you", hexworld.NOT_READY, minutes=15, wait=True)
             return serve_unready(a.state_dir, client, phone, problems, environ)
         if problems:
             raise PilotError("not starting:\n  - " + "\n  - ".join(problems))
@@ -2077,6 +2167,7 @@ def main(argv=None, environ=None):
         if a.cmd == "serve":
             pilot.hb = heartbeat.Heartbeat(heartbeat.url_from(environ, heartbeat.SERVE_ENV))
             pilot.wp = wallpaper_reporter(a.state_dir, environ, client, pilot.say)
+            pilot.hx = hexworld.Reporter(*hexworld.address(environ), log=pilot.say)
             stop_on_sigterm()
             try:
                 pilot.serve()
@@ -2116,6 +2207,8 @@ def main(argv=None, environ=None):
         msg = t212.scrub(e, client._secrets) if client else str(e)
         sys.stderr.write("autopilot: %s\n" % msg)
         phone_mod.push(a.state_dir, M.stopped(), environ=environ)
+        if a.cmd == "serve":                         # the island shows HELP!; launchd starts it again
+            hexworld.Reporter(*hexworld.address(environ)).report("needs_you", hexworld.STOPPED, minutes=15, wait=True)
         return 2
 
 

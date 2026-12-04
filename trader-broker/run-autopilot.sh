@@ -27,6 +27,13 @@ if [[ -f trader/.env ]]; then
   wpk="$(grep -E '^[[:space:]]*(export[[:space:]]+)?WALLPAPER_WRITE_KEY=' trader/.env | tail -1 | cut -d= -f2- | tr -d "\"' \r" || true)"
   if [[ -n "$wpu" && -n "$wpk" ]]; then export AUTOPILOT_WALLPAPER_URL="$wpu" AUTOPILOT_WALLPAPER_KEY="$wpk"; fi
   unset wpu wpk
+  # optional: the status on the HexWorld dashboard (trader-broker/hexworld.py). The same way: only these four
+  # lines are read from trader/.env, never run as shell, and handed over under other names.
+  for hxn in HEXWORLD_URL HEXWORLD_API_KEY HEXWORLD_AGENT HEXWORLD_AGENT_KEY; do
+    hxv="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${hxn}=" trader/.env | tail -1 | cut -d= -f2- | tr -d "\"' \r" || true)"
+    if [[ -n "$hxv" ]]; then export "AUTOPILOT_${hxn}=$hxv"; fi
+  done
+  unset hxn hxv
 fi
 if [[ "${T212_ENV:-demo}" != "demo" ]]; then
   echo "autopilot: T212_ENV is ${T212_ENV}; the autopilot runs on demo only. Not starting." >&2

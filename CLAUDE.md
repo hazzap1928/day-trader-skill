@@ -61,6 +61,7 @@ strategy or a feed, add it to "The parts" and give it its own section. Known loo
 | `trader-broker/day_risk.py` | writes the total-risk figures the buy checks read; the daily loss count is for day trades only: today's realised losses plus risk still open at the stops, for the daily loss limit (`state/day-risk.json`) |
 | `trader-broker/heartbeat.py` | the outside "is this Mac alive?" check: the always-on autopilot pings `HEALTHCHECK_URL` (healthchecks.io) every 5 minutes; when the pings stop, that service tells the owner. Off without the address |
 | `trader-broker/wallpaper.py` | the desktop wallpaper's status: the always-on autopilot POSTs running/stopped, value, day change, cash share, positions, last trade, a 30-value trend and up to 3 build items, every 15 minutes, after each trade and at shutdown. Off without the address and key |
+| `trader-broker/hexworld.py` | the HexWorld dashboard's status: the always-on autopilot reports working, asleep or needs-you every 10 minutes, and shows the existing news "sell it?" request there so it can be answered from either place. **Status only**: no new question, no trading decision. Off without the four lines in `trader/.env` |
 | `trader-broker/netwait.py` | no internet: check every 2 min for up to 30, then a BACK ONLINE message saying what was missed |
 | `trader-broker/go_live.py` | the user's own switch to live (checklist in `GO_LIVE.md`). **Claude never runs it** |
 | `trader-broker/shadow.py` | **review only**: Kronos's opinion of each drift and news buy, the stop shadow of each holding its stop sold, and the sell-rule replay and chart labels of each holding, written on the holdings pages (see "Kronos opinions and the stop shadow") |
@@ -511,6 +512,36 @@ Changing a stop or removing Kronos is the owner's decision after the checkpoint,
   timeout, one at a time; a send while one is in flight is dropped). The shutdown send waits at most 4 s.
   A failure is logged once until one gets through. By hand: `python3 trader-broker/wallpaper.py show`.
 - **Tests:** `tests/test_wallpaper.py`.
+
+## The HexWorld status (from 4 Dec 2026): `trader-broker/hexworld.py`, STATUS ONLY
+
+- **What:** the owner's private dashboard (HexWorld, a Supabase table behind a web page) shows the agent as
+  Working, Asleep, Needs you or Not seen. The always-on autopilot reports from `Pilot.hexworld` (in
+  `Pilot.beat`): every 10 minutes and whenever the status changes, each time promising to report again within
+  25 minutes (`PROMISE`), so a crash shows as Not seen within about half an hour. Activity lines are general
+  words, never money (`hexworld.status_at`, by the clock: the news review, the briefing, the pre-open news
+  check, market hours until the evening report; `Pilot.hx_step` before the evening report).
+- **Needs you, no question:** new buys paused on a holdings mismatch; the autopilot not ready to start or
+  stopped by an error.
+- **The owner's decision (4 Dec): it adds NO question and changes NO trading decision or method.** The only
+  question shown is the existing news "sell it?" request, and only once it has gone to Telegram
+  (`hx_open_ask`: pending and sent). An Approve or Reject pressed on HexWorld goes through the same single
+  step as the Telegram tap (`news_ideas.answer`, which acts once), closes the Telegram request and sends
+  "Answered on HexWorld" (`messages.hexworld_answered`). Looked for on every pass of the loop (about 20 s).
+- **A "working" or "asleep" report clears HexWorld's open question and its answer.** So while a request is
+  open only `needs_you` is reported, with exactly the same words every 10 minutes (the same words keep the
+  same question id; `messages.hexworld_sell_question` names the request's day, so the next day's is a new
+  question). Working or asleep is reported only once it is answered or expired.
+- **Never breaks trading:** every call has a 5-second limit and fails quietly (logged once; nothing tried for
+  a minute after a failure). Status reports go in a background thread; the question report and the answer
+  check wait for their reply.
+- **Keys:** `HEXWORLD_URL`, `HEXWORLD_API_KEY`, `HEXWORLD_AGENT`, `HEXWORLD_AGENT_KEY` in `trader/.env`.
+  `run-autopilot.sh` reads only those lines and hands them over as `AUTOPILOT_HEXWORLD_*`, so a shell or a
+  test never reports. The pre-push hook refuses the key.
+- **By hand:** `python3 trader-broker/hexworld.py show|now [MINUTES]|test` (`test` steps the island through
+  its states with a test question and touches no trading code; run it only while the autopilot is not
+  reporting, or the two overwrite each other).
+- **Tests:** `tests/test_hexworld.py`.
 
 ## The S&P 500 in reports (from 16 Nov 2026)
 
