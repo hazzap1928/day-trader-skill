@@ -101,6 +101,8 @@ def status_at(uk, ny, trading_day, day_done):
     if ny_t >= 9 * 60 + 30 and not day_done:
         return "working", "Watching my holdings while the US market is open"
     if day_done:
+        if uk.weekday() == 4:                    # Friday evening: the next run is Monday's
+            return "asleep", "Finished for today. Back Monday for the 06:00 news review."
         return "asleep", "Finished for today. Back for the 06:00 news review."
     return "asleep", "Waiting for the US market to open. Still answering the phone."
 

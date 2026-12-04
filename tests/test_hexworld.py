@@ -135,6 +135,9 @@ class Reporter(Fakes, unittest.TestCase):
         self.assertEqual(at((17, 0), (12, 0)), ("working", "Watching my holdings while the US market is open"))
         self.assertEqual(at((21, 10), (16, 10), done=True)[0], "asleep")
         self.assertEqual(at((17, 0), (12, 0), trading=False)[0], "asleep")
+        self.assertEqual(at((21, 10), (16, 10), done=True)[1], "Finished for today. Back Monday for the 06:00 news review.")
+        self.assertEqual(hx.status_at(D(2026, 12, 3, 21, 10), D(2026, 12, 3, 16, 10), True, True)[1],
+                         "Finished for today. Back for the 06:00 news review.")
         for line in (hx.ASK_ACTIVITY, hx.PAUSED, hx.NOT_READY, hx.STOPPED, hx.EVENING, hx.SCHEDULE):
             self.assertLessEqual(len(line), 200)
             self.assertNotRegex(line, r"[£$]|\d{3,}")            # never money

@@ -119,12 +119,6 @@ def _now():
     return time.time()
 
 
-def _spawn(cmd, out):
-    """Start a program in the background, not waited for (the tests replace this)."""
-    subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT,
-                     start_new_session=True)
-
-
 def _sleep(s):
     time.sleep(s)
 
@@ -1476,10 +1470,8 @@ class Pilot(object):
         if os.environ.get("AUTOPILOT_SHADOW") != "1":
             return                        # set only by run-autopilot.sh: a terminal or a test starts nothing
         try:
-            logs = os.path.join(self.sd, "logs")
-            os.makedirs(logs, exist_ok=True)
-            with open(os.path.join(logs, "shadow.log"), "a") as out:
-                _spawn([sys.executable, os.path.join(HERE, "shadow.py"), "run", "--state-dir", self.sd], out)
+            _spawn([sys.executable, os.path.join(HERE, "shadow.py"), "run", "--state-dir", self.sd],
+                   os.path.join(self.sd, "logs", "shadow.log"))
             self.say("shadow: Kronos opinions and stop shadows started (trader/logs/shadow.log)")
         except Exception as e:
             self.say("shadow: not started (%s)" % t212.scrub(e, self.client._secrets))

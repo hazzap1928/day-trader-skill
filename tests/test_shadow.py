@@ -280,6 +280,27 @@ class AutopilotStart(unittest.TestCase):
             ap._spawn = old
             shutil.rmtree(sd)
 
+    def test_the_real_start_helper_takes_what_the_step_gives_it(self):
+        # 23 Nov to 4 Dec 2026: the step handed an open file to a helper that wanted the log's path, so it never started
+        ap = load("trader-broker", "autopilot")
+        sd = tempfile.mkdtemp()
+        started = []
+        old = ap.subprocess.Popen
+        ap.subprocess.Popen = lambda cmd, **kw: started.append((cmd, kw["stdout"].name))
+        pilot = types.SimpleNamespace(sd=sd, said=[], client=types.SimpleNamespace(_secrets=[]))
+        pilot.say = pilot.said.append
+        try:
+            os.environ["AUTOPILOT_SHADOW"] = "1"
+            ap.Pilot.shadow_start(pilot)
+            self.assertEqual(len(started), 1, pilot.said)
+            self.assertTrue(started[0][0][1].endswith("shadow.py"))
+            self.assertEqual(started[0][1], os.path.join(sd, "logs", "shadow.log"))
+            self.assertIn("started", pilot.said[-1])
+        finally:
+            os.environ.pop("AUTOPILOT_SHADOW", None)
+            ap.subprocess.Popen = old
+            shutil.rmtree(sd)
+
     def test_the_run_script_turns_it_on(self):
         with open(os.path.join(ROOT, "trader-broker", "run-autopilot.sh")) as fh:
             self.assertIn("export AUTOPILOT_SHADOW=1", fh.read())
