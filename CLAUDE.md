@@ -63,6 +63,7 @@ strategy or a feed, add it to "The parts" and give it its own section. Known loo
 | `trader-broker/heartbeat.py` | the outside "is this Mac alive?" check: the always-on autopilot pings `HEALTHCHECK_URL` (healthchecks.io) every 5 minutes; when the pings stop, that service tells the owner. Off without the address |
 | `trader-broker/wallpaper.py` | the desktop wallpaper's status: the always-on autopilot POSTs running/stopped, value, day change, cash share, positions, last trade, a 30-value trend and up to 3 build items, every 15 minutes, after each trade and at shutdown. Off without the address and key |
 | `trader-broker/hexworld.py` | the HexWorld dashboard's status: the always-on autopilot reports working, asleep or needs-you every 10 minutes, and shows the existing news "sell it?" request there so it can be answered from either place. **Status only**: no new question, no trading decision. Off without the four lines in `trader/.env` |
+| `trader-broker/news_scout.py` | the News Scout's status on HexWorld (the second robot): each news run reports working at its start and its end, or needs-you when it failed, and promises when the next check is due. **Status only**: it wraps the news command and reads what the run wrote down. Off unless `run-news.sh` or the launchd autopilot handed over the connection details |
 | `trader-broker/netwait.py` | no internet: check every 2 min for up to 30, then a BACK ONLINE message saying what was missed |
 | `trader-broker/go_live.py` | the user's own switch to live (checklist in `GO_LIVE.md`). **Claude never runs it** |
 | `trader-broker/shadow.py` | **review only**: Kronos's opinion of each drift and news buy, the stop shadow of each holding its stop sold, and the sell-rule replay and chart labels of each holding, written on the holdings pages (see "Kronos opinions and the stop shadow") |
@@ -565,6 +566,36 @@ Changing a stop or removing Kronos is the owner's decision after the checkpoint,
   its states with a test question and touches no trading code; run it only while the autopilot is not
   reporting, or the two overwrite each other).
 - **Tests:** `tests/test_hexworld.py`.
+
+## The News Scout's status (from 6 Dec 2026): `trader-broker/news_scout.py`, STATUS ONLY
+
+- **What:** a second robot on HexWorld, agent id `news-scout`, standing for the news runs. `news_ideas.main`
+  hands its command line to `news_scout.around`, which reports around a `run` and returns the run's own
+  result whatever HexWorld does. The run itself (`news_ideas._main`) is unchanged and knows nothing of it.
+  - at the start of a run that will really ask Claude: `working` ("Reading the overnight news and company
+    results", the pre-open check, "Reading the weekend's news")
+  - at the end: `working` with "Found a story and passed it to the Trading Agent", "Nothing new", "Nothing
+    due right now" (the early 12:30 start, a second start, a holiday) or "Skipped a check...", each followed
+    by "Next check at 13:30" (UK time)
+  - a run that failed or crashed: `needs_you` with no question (HELP! on the island) until the next run
+    reports. A failed plan usage limit shows this way too.
+  - never `asleep`, never a question, never a company, a ticker or money (counts only, read from
+    `today.json` and `weekend.json` after the run).
+- **The promise** (`p_next_check_in_minutes`): at the start, the run's own time limit plus the internet wait,
+  the Kronos minutes and 10; at the end, the minutes to the next scheduled run (`next_check`: 06:00 UK and
+  08:30 New York on US trading days, Sundays 19:00 UK) plus that run's time limit plus 10. Nights, weekends
+  and US holidays are covered; a missed or crashed run greys the robot out.
+- **The owner's rule (6 Dec): it changes no trading logic, news logic, limit, schedule or Telegram message,
+  adds no question, and leaves the Trading Agent's own HexWorld reporting as it is.**
+- **Connection:** the Trading Agent's (the same address, public key, secret key and `hexworld_report` call,
+  through `hexworld.Reporter`). `run-news.sh` reads the `HEXWORLD_URL`, `HEXWORLD_API_KEY` and
+  `HEXWORLD_AGENT_KEY` lines from `trader/.env` and hands them over as `NEWS_SCOUT_HEXWORLD_*`; a run the
+  autopilot starts (one the Mac slept through) uses the autopilot's `AUTOPILOT_HEXWORLD_*`. A shell or a test
+  never reports. The Claude run never gets them (`CLAUDE_ENV`).
+- **Never breaks a news run:** each report waits at most 5 seconds and fails quietly (one line in `news.log`).
+- **By hand:** `python3 trader-broker/news_scout.py show|now|test` (`hexworld.py test-scout` is the same test:
+  working, HELP!, working, 15 seconds apart, then the real waiting status; no news run, no trading code).
+- **Tests:** `tests/test_news_scout.py`.
 
 ## The S&P 500 in reports (from 16 Nov 2026)
 

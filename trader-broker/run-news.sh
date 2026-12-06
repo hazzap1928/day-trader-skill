@@ -28,6 +28,16 @@ if [[ -z "${TELEGRAM_BOT_TOKEN:-}" ]]; then
   eval "$(grep -E '^[[:space:]]*export[[:space:]]+TELEGRAM_BOT_TOKEN=' "$envfile" || true)"
 fi
 unset T212_ENV
+# optional: the News Scout's status on the HexWorld dashboard (trader-broker/news_scout.py, status only). Only
+# these three lines are read from trader/.env, never run as shell, and handed over under other names, so a
+# terminal or a test run never reports. The Claude run never gets them.
+if [[ -f trader/.env ]]; then
+  for hxn in HEXWORLD_URL HEXWORLD_API_KEY HEXWORLD_AGENT_KEY; do
+    hxv="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${hxn}=" trader/.env | tail -1 | cut -d= -f2- | tr -d "\"' \r" || true)"
+    if [[ -n "$hxv" ]]; then export "NEWS_SCOUT_${hxn}=$hxv"; fi
+  done
+  unset hxn hxv
+fi
 mkdir -p trader/logs
 echo "---- $(date -u +%Y-%m-%dT%H:%M:%SZ) news ${*:-run}"
 exec /usr/bin/python3 trader-broker/news_ideas.py "${@:-run}"

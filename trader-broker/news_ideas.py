@@ -2371,6 +2371,16 @@ def show(sd):
 
 
 def main(argv=None, environ=None):
+    """The command line, with the News Scout's status reports to HexWorld around a `run` (news_scout.py:
+    status only; off unless run-news.sh or the launchd autopilot handed over the connection details)."""
+    try:
+        scout = _load("trader-broker", "news_scout")
+    except Exception:
+        return _main(argv, environ)
+    return scout.around(sys.modules[__name__], _main, argv, environ)
+
+
+def _main(argv=None, environ=None):
     ap = argparse.ArgumentParser(description="The news strategy (demo; shadow unless news.buy_enabled).")
     ap.add_argument("cmd", choices=["run", "resolve", "show", "selftest"])
     ap.add_argument("--state-dir", default="trader")

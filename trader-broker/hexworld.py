@@ -26,6 +26,8 @@ By hand:
     python3 trader-broker/hexworld.py test    steps the island through its states with a test question.
                                               No trading code is involved. Run it only while the always-on
                                               autopilot is not reporting, or the two will overwrite each other.
+    python3 trader-broker/hexworld.py test-scout   the same for the News Scout (the second robot; see
+                                              news_scout.py): working, HELP!, working, then its real status
     python3 trader-broker/hexworld.py now [MINUTES]   report the status by the clock once, with a promise
                                               of MINUTES (default 25)
 """
@@ -262,6 +264,10 @@ def main(argv=None):
         return 0
     if argv[:1] == ["test"]:
         return test(state_dir)
+    if argv[:1] == ["test-scout"]:               # the News Scout's own test (news_scout.py): no question
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import news_scout
+        return news_scout.test(state_dir)
     if argv[:1] == ["now"]:
         r = _reporter(state_dir)
         state, activity = _clock_status()
