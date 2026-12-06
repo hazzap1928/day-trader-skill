@@ -1289,6 +1289,16 @@ def news_briefing(d):
         return ["\U0001f4f0 <b>News ideas</b>", "⚠️ I couldn't read this morning's news ideas: something went wrong "
                                                 "on this Mac (the details are in the briefing log)."]
     head = "\U0001f4f0 <b>News ideas</b> (%s)" % ("buying is on" if d.get("buying") else "practice only, nothing is bought")
+    weekend = [r for r in d.get("ideas") or [] if r.get("from") == "weekend"]
+    sunday = [] if not weekend else (
+        ["From the weekend review:"] + bullets(_idea_line(r, d.get("buying"), d.get("buy_confidence") or "high") for r in weekend)
+        + ["<i>Ideas from news reading, not advice. Untested. I check them again before the US market opens.</i>"])
+    if state != "ok":
+        return _news_not_ok(head, state, d) + sunday
+    return _news_ok(head, d, weekend)
+
+
+def _news_not_ok(head, state, d):
     if state == "failed":
         return [head, "⚠️ This morning's news review failed%s, so there are no ideas from it. I'll look again about an "
                       "hour before the US market opens." % (
@@ -1296,15 +1306,19 @@ def news_briefing(d):
     if state == "skipped":
         return [head, "This morning's news review was skipped (this Mac wasn't awake in time). I'll look about an "
                       "hour before the US market opens."]
-    if state != "ok":
-        return [head, "This morning's news review hasn't finished yet. If it finds ideas they'll follow in a "
-                      "message of their own."]
+    return [head, "This morning's news review hasn't finished yet. If it finds ideas they'll follow in a "
+                  "message of their own."]
+
+
+def _news_ok(head, d, weekend):
     ideas = d.get("ideas") or []
     if not ideas:
         out = [head, "No idea passed the checks this morning%s." % (
             "" if not d.get("rejected") else " (%d looked at and turned down)" % d["rejected"])]
     else:
         out = [head] + bullets(_idea_line(r, d.get("buying"), d.get("buy_confidence") or "high") for r in ideas)
+    if weekend:
+        out.append("From the weekend review: %s." % ", ".join(company(r["symbol"]) for r in weekend))
     if _score(d.get("tally")):
         out.append(_score(d["tally"]))
     if ideas:
@@ -1330,7 +1344,9 @@ def news_update(doc, changes):
     out += bullets(items)
     kept = [r for r in doc.get("ideas") or [] if r.get("state") == "kept"]
     if kept:
-        out.append("Still standing from this morning: %s." % ", ".join(company(r["symbol"]) for r in kept))
+        out.append("Still standing from %s: %s." % (
+            "this morning and the weekend review" if any(r.get("from") == "weekend" for r in kept) else "this morning",
+            ", ".join(company(r["symbol"]) for r in kept)))
     out.append("Buying is on: only the %s-confidence ideas with a confirmed or reported date still standing are bought, soon after the open."
                % esc(level_words(doc.get("buy_levels") or "high")) if buying else "Practice only: nothing is bought.")
     changed = [v for v in changes.get("verdicts") or [] if v.get("verdict") in ("watch", "sell")]

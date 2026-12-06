@@ -1,10 +1,13 @@
 #!/bin/zsh
-# The two news runs of each US trading day (demo). launchd starts this:
+# The two news runs of each US trading day, and the Sunday evening one (demo). launchd starts this:
 #   - "run --kind main"   at 06:00 UK on weekdays: the main review of overnight news, results and filings.
 #                         Its ideas go into the 07:30 briefing, not a message of their own.
 #   - "run --kind update" at 12:30 AND 13:30 UK on weekdays: the shorter update at 08:30 New York. Only the
 #                         start that falls at or after 08:30 New York does anything (13:30 UK most of the
 #                         year, 12:30 UK in the few weeks when the US and UK clocks are an hour closer).
+#   - "run --kind weekend" at 19:00 UK on Sundays (job news-weekend): a review of the weekend's news. Its ideas
+#                         are written down for the next US trading day and show in that day's 07:30 briefing.
+#                         It buys nothing: that day's update must keep an idea before the 09:35 buy step may buy it.
 # news_ideas.py itself skips US market holidays, a run already done, and a run that can no longer finish in
 # time. If the Mac was asleep, the always-on autopilot starts the missed run when it wakes.
 #

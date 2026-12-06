@@ -26,6 +26,8 @@ t212.cmd_place, labelled "news", with a real stop and a sell date. A "news" hold
 morning review says is broken is never sold by itself: the phone gets Approve and Reject.
 
     python3 trader-broker/news_ideas.py run [--force]      # the morning run (what launchd runs)
+    python3 trader-broker/news_ideas.py run --kind weekend # the Sunday evening review: ideas for the next
+                                                           # trading day, checked again before its open
     python3 trader-broker/news_ideas.py resolve            # virtual results up to yesterday's close
     python3 trader-broker/news_ideas.py show               # today's ideas
     python3 trader-broker/news_ideas.py selftest           # is the claude command usable from here?
@@ -61,7 +63,10 @@ DEFAULTS = {"enabled": True, "buy_enabled": False, "buy_at": "09:35", "max_ideas
             "buy_confidence": "high",        # which confidence levels may be bought: "high", or ["medium", "high"]
             "max_days_after_event": 10}      # trading days from the event to the sell date, unless a reason is given
 LAST_BUY = "15:30"               # New York: no news buy after this
-KINDS = ("main", "update")
+KINDS = ("main", "update")       # the two runs of a trading day, kept in today.json
+WEEKEND = "weekend"              # the Sunday evening review (launchd, 19:00 UK): ideas for the next trading day
+RUN_KINDS = KINDS + (WEEKEND,)
+EARLIER = ("main", WEEKEND)      # where the ideas the pre-open update checks come from
 LEVELS = ("high", "medium", "low")
 DATE_LEVELS = ("medium", "high")      # an idea is bought only when its date is at least reported (22 Nov 2026)
 VERDICTS = ("keep", "watch", "sell")   # what a run says about each holding
@@ -238,6 +243,10 @@ def today_path(sd):
 
 def asks_path(sd):
     return os.path.join(_dir(sd), "asks.json")
+
+
+def weekend_path(sd):
+    return os.path.join(_dir(sd), "weekend.json")
 
 
 def _read(path, default):
@@ -447,13 +456,26 @@ def names_for(sd, allowed):
     return {s: names.get(s, "") for s in sorted(allowed)}
 
 
-def prompt(day, names, s, held=(), topics=True, recent=()):
+def prompt(day, names, s, held=(), topics=True, recent=(), opens=None, already=()):
     """The whole question. The answer must be one JSON object and nothing else. `recent`: the web searches
-    of the last few runs, so this one searches differently."""
+    of the last few runs, so this one searches differently. `opens` (the weekend review only): the day the US
+    market next opens, which its ideas are written down for. `already`: tickers that have an idea for today
+    from the weekend review, so the main review does not give them again."""
     lines = [
         "Today is %s. You are a research assistant for a PRACTICE (demo) share account. Nothing you write places "
         "an order: a separate program checks every idea against fixed rules." % day.strftime("%A %d %B %Y"),
         "",
+    ]
+    if opens:
+        lines += [
+            "WEEKEND REVIEW. The US market is closed today and next opens on %s. Look at what has come out since "
+            "the last close (weekend news, announcements and filings) and at dated events in the days ahead. Your "
+            "ideas are written down for that day: they are looked at again before that open, and nothing is bought "
+            "before then. Wherever the rules below say \"today\", count from %s: the event must be on or after that "
+            "day, and the sell date after it." % (opens.strftime("%A %d %B %Y"), opens.strftime("%A %d %B")),
+            "",
+        ]
+    lines += [
         "TASK. Using web search and web fetch, find up to %d forward-looking ideas among the US companies listed "
         "at the end: a dated event in the future that could reasonably lift the share price (for example a "
         "product or game release, a drug or regulator decision, a launch, a contract, an index change, an investor "
@@ -472,6 +494,9 @@ def prompt(day, names, s, held=(), topics=True, recent=()):
                   "different words, other kinds of event and other companies, so you find what they missed. "
                   "Searching again for news on one company is fine when you are checking a specific idea.",
                   "  " + " | ".join(recent)]
+    if already:
+        lines += ["- These companies already have an idea written down for today, from the weekend review. Do not "
+                  "give another idea for them: %s." % ", ".join(already)]
     lines += [
         "",
         "RULES.",
@@ -583,8 +608,12 @@ def update_prompt(day, names, s, held=(), morning=(), since="06:00 UK time"):
                   "true or false, with a one-line reason. Drop it (keep false) if the news since then weakens it, "
                   "the event moved or was cancelled, or the price has already jumped on it before the open:"]
         for r in morning:
-            lines.append("- %s: %s | event: %s on %s | wrong if: %s" % (
-                r.get("symbol"), r.get("why"), r.get("event"), r.get("event_date"), r.get("wrong_if")))
+            lines.append("- %s%s: %s | event: %s on %s | wrong if: %s" % (
+                r.get("symbol"), " (from the weekend review)" if r.get("from") == WEEKEND else "",
+                r.get("why"), r.get("event"), r.get("event_date"), r.get("wrong_if")))
+        if any(r.get("from") == WEEKEND for r in morning):
+            lines.append("An idea marked \"from the weekend review\" was written down before the weekend ended: for "
+                         "it, check the news since then, not only since this morning.")
         lines += ["", "NEW IDEAS. Add an idea to \"ideas\" only if something new since this morning makes one; an "
                       "empty list is the usual answer. Do not repeat a morning idea there.", ""]
     else:
@@ -1205,8 +1234,12 @@ def briefing_data(sd, day):
         if not s["enabled"] or cfg.get("paper") is not True:
             return None
         m = run_state(doc, "main", s) or {}
+        # the weekend review's ideas for this day come from the ideas log, so they show even when the main
+        # review failed, was skipped or has not finished
+        weekend = [r for r in load_ideas(sd) if r.get("day") == str(day) and r.get("from") == WEEKEND
+                   and r.get("verdict") == "passed"]
         return {"state": m.get("status") or "none", "limit": bool(m.get("limit")), "why": m.get("why"),
-                "ideas": [r for r in doc.get("ideas") or [] if r.get("from", "main") == "main"],
+                "ideas": [r for r in doc.get("ideas") or [] if r.get("from", "main") == "main"] + weekend,
                 "rejected": len([r for r in doc.get("rejected") or [] if r.get("from", "main") == "main"]),
                 "buying": active(cfg), "buy_confidence": list(s["buy_levels"]), "tally": tally(sd),
                 "topics": doc.get("topics") or [] if m.get("status") == "ok" else [],
@@ -1696,6 +1729,78 @@ def catch_up(sd, cfg, now_utc, local, today=None):
     return out
 
 
+def waiting_ideas(sd, doc):
+    """The ideas a pre-open update was to re-check: the main review's, and the weekend review's for this day."""
+    got = {r.get("id"): r for r in doc.get("ideas") or [] if r.get("from", "main") in EARLIER}
+    for r in load_ideas(sd):
+        if r.get("day") == doc.get("day") and r.get("from") == WEEKEND and r.get("verdict") == "passed":
+            got.setdefault(r.get("id"), r)
+    return list(got.values())
+
+
+def count_book(rows, day, today, s, acct):
+    """The pretend book: ideas that would be held count toward the room, the risk cap and max_positions, so
+    the caps bite as they would for real. Only ideas that would actually be bought count (the confidence
+    news.buy_confidence asks for, not dropped). In shadow that is earlier days' ideas still inside their
+    sell date; with buying on, earlier days are in the real account already. Returns how many were counted."""
+    n = 0
+    for r in rows:
+        mine = r.get("day") == day
+        if not in_book(r, s) or (not mine and s["buy_enabled"]):
+            continue
+        if mine or ((r.get("virtual") or {}).get("status") in (None, "open")
+                    and (_date(r.get("sell_date")) or today) >= today):
+            _count(acct, r)
+            n += 1
+    return n
+
+
+def check_ideas(raw_ideas, rows, today, kind, s, allowed, blocked, web, src, rate, acct, acct_note, bars_fn, ucfg,
+                now_utc, book_n):
+    """Every idea of one run through the checks, by code. `today` is the day the ideas are for (the next
+    trading day for the weekend review). A row for each idea, passed or rejected, is added to `rows`;
+    the new rows are returned."""
+    day = today.isoformat()
+    seen = {r["symbol"] for r in todays(rows, day) if r.get("verdict") == "passed"}
+    passed_n, new = 0, []
+    for raw in raw_ideas:
+        idea, why = validate(raw, today, s, allowed, blocked, web)
+        sym = (idea or {}).get("symbol") or _text((raw or {}).get("symbol") if isinstance(raw, dict) else "").upper() or "?"
+        row = dict(idea or {"symbol": sym}, id="%s-%s" % (day, sym), day=day, list_from=src,
+                   logged_at=int(_now()), shadow=not s["buy_enabled"], state="new" if kind == "update" else "proposed")
+        row["from"] = kind
+        if idea is None:
+            row.update(verdict="rejected", why_not=why)
+        elif sym in seen:
+            row.update(verdict="rejected", why_not="a second idea for the same company today")
+        elif passed_n >= s["max_ideas"]:
+            row.update(verdict="rejected", why_not="over news.max_ideas (%d) for one run" % s["max_ideas"])
+        elif not rate:
+            row.update(verdict="rejected", why_not="no GBP/USD rate to size it with")
+        elif acct is None:
+            row.update(verdict="rejected", why_not="the account could not be read (%s), so the cash rules and the "
+                                                   "total-risk cap could not be checked" % acct_note)
+        else:
+            try:
+                bars = bars_fn(sym, today - datetime.timedelta(days=45), today)
+                before = [d for d in sorted(bars) if d < today]
+                price = bars[before[-1]][3]
+                row.update(vet(dict(idea, id=row["id"]), ucfg, s, rate, round(price, 2), bars, today, acct, now_utc, book_n))
+                if row.get("verdict") == "passed":
+                    passed_n += 1
+                    if in_book(row, s):               # the next idea today sees this one's cost and risk
+                        _count(acct, row)
+                        book_n += 1
+            except Exception as e:
+                row.update(verdict="rejected", why_not="no price or daily bars (%s)" % str(e)[:120])
+        if row["verdict"] == "rejected" and row["id"] in {r.get("id") for r in rows}:
+            row["id"] += "-" + kind                   # never two rows with one id
+        seen.add(sym)
+        rows.append(row)
+        new.append(row)
+    return new
+
+
 def _fail(sd, doc, kind, e, client, say, push, M, s):
     T = _t212()
     why = T.scrub(str(e), getattr(client, "_secrets", ()))[:300] if client is not None else str(e)[:300]
@@ -1709,7 +1814,7 @@ def _fail(sd, doc, kind, e, client, say, push, M, s):
     say("NEWS %s RUN FAILED (%s)%s: nothing is bought on a run that did not finish" % (
         kind.upper(), why, " [the Claude plan's usage limit]" if limit else ""))
     if kind == "update":
-        had = [r for r in doc.get("ideas") or [] if r.get("from", "main") == "main"]
+        had = waiting_ideas(sd, doc)
         push(M.news_update_failed(limit, len(had), s["buy_enabled"]), once_key="news-update-failed-" + doc["day"])
     elif briefing_started(sd, doc["day"]):       # else the 07:30 briefing says it
         push(M.news_failed(limit), once_key="news-failed-" + doc["day"])
@@ -1752,7 +1857,7 @@ def run(sd, cfg, client=None, today=None, now_utc=None, claude=None, bars_fn=Non
                 say("news %s: %s; today's %s run already has an entry" % (kind, why, kind))
                 return day_doc(sd, today)
             say("NEWS %s RUN SKIPPED: %s. Nothing is bought on a run that did not happen." % (kind.upper(), why))
-            had = [r for r in doc.get("ideas") or [] if r.get("from", "main") == "main"]
+            had = waiting_ideas(sd, doc)
             if kind == "update" and had:
                 push(M.news_update_missed(len(had), s["buy_enabled"]), once_key="news-update-missed-" + doc["day"])
             return doc
@@ -1781,7 +1886,8 @@ def run(sd, cfg, client=None, today=None, now_utc=None, claude=None, bars_fn=Non
     rows = load_ideas(sd)
     # a re-run of this kind replaces its own rows of today; the other run's rows stay
     rows = [r for r in rows if not (r.get("day") == doc["day"] and r.get("from", "main") == kind)]
-    morning = [r for r in todays(rows, doc["day"]) if r.get("from", "main") == "main" and r.get("verdict") == "passed"]
+    morning = [r for r in todays(rows, doc["day"]) if r.get("from", "main") in EARLIER and r.get("verdict") == "passed"]
+    already = [r["symbol"] for r in morning if r.get("from") == WEEKEND]
     ks = dict(s)
     if kind == "update":
         left = int(((_ny(now_utc).replace(hour=_hm(s["buy_at"])[0], minute=_hm(s["buy_at"])[1], second=0, microsecond=0)
@@ -1790,7 +1896,7 @@ def run(sd, cfg, client=None, today=None, now_utc=None, claude=None, bars_fn=Non
                   model=s.get("update_model") or s.get("model"))
     try:
         names = names_for(sd, sym_of.values())
-        question = prompt(today, names, s, held, recent=recent_queries(sd, today)) if kind == "main" else \
+        question = prompt(today, names, s, held, recent=recent_queries(sd, today), already=already) if kind == "main" else \
             update_prompt(today, names, s, held, morning, "%s UK time" % s["main_at"])
         answer_text = (claude or run_claude)(question, ks)
         try:                                      # kept, so a failed answer can be looked at later
@@ -1840,56 +1946,11 @@ def run(sd, cfg, client=None, today=None, now_utc=None, claude=None, bars_fn=Non
                 changes["dropped"].append(r)
     book_n = len([h for h in held if h.get("strategy") == "news"])
     if acct is not None:
-        # The pretend book: ideas that would be held count toward the room, the risk cap and max_positions,
-        # so the caps bite as they would for real. Only ideas that would actually be bought count (the
-        # confidence news.buy_confidence asks for, not dropped). In shadow that is earlier days' ideas still
-        # inside their sell date; with buying on, earlier days are in the real account already.
-        for r in rows:
-            mine = r.get("day") == doc["day"]
-            if not in_book(r, s) or (not mine and s["buy_enabled"]):
-                continue
-            if mine or ((r.get("virtual") or {}).get("status") in (None, "open")
-                        and (_date(r.get("sell_date")) or today) >= today):
-                _count(acct, r)
-                book_n += 1
-    seen = {r["symbol"] for r in todays(rows, doc["day"]) if r.get("verdict") == "passed"}
-    passed_n = 0
-    for raw in got["ideas"]:
-        idea, why = validate(raw, today, s, allowed, blocked, web)
-        sym = (idea or {}).get("symbol") or _text((raw or {}).get("symbol") if isinstance(raw, dict) else "").upper() or "?"
-        row = dict(idea or {"symbol": sym}, id="%s-%s" % (doc["day"], sym), day=doc["day"], list_from=src,
-                   logged_at=int(_now()), shadow=not s["buy_enabled"], state="proposed" if kind == "main" else "new")
-        row["from"] = kind
-        if idea is None:
-            row.update(verdict="rejected", why_not=why)
-        elif sym in seen:
-            row.update(verdict="rejected", why_not="a second idea for the same company today")
-        elif passed_n >= s["max_ideas"]:
-            row.update(verdict="rejected", why_not="over news.max_ideas (%d) for one run" % s["max_ideas"])
-        elif not rate:
-            row.update(verdict="rejected", why_not="no GBP/USD rate to size it with")
-        elif acct is None:
-            row.update(verdict="rejected", why_not="the account could not be read (%s), so the cash rules and the "
-                                                   "total-risk cap could not be checked" % acct_note)
-        else:
-            try:
-                bars = bars_fn(sym, today - datetime.timedelta(days=45), today)
-                before = [d for d in sorted(bars) if d < today]
-                price = bars[before[-1]][3]
-                row.update(vet(dict(idea, id=row["id"]), ucfg, s, rate, round(price, 2), bars, today, acct, now_utc, book_n))
-                if row.get("verdict") == "passed":
-                    passed_n += 1
-                    if in_book(row, s):               # the next idea today sees this one's cost and risk
-                        _count(acct, row)
-                        book_n += 1
-            except Exception as e:
-                row.update(verdict="rejected", why_not="no price or daily bars (%s)" % str(e)[:120])
-        if row["verdict"] == "rejected" and row["id"] in {r.get("id") for r in rows}:
-            row["id"] += "-" + kind                   # never two rows with one id
-        seen.add(sym)
-        rows.append(row)
-        if kind == "update" and row["verdict"] == "passed":
-            changes["new"].append(row)
+        book_n += count_book(rows, doc["day"], today, s, acct)
+    new_rows = check_ideas(got["ideas"], rows, today, kind, s, allowed, blocked, web, src, rate, acct, acct_note,
+                           bars_fn, ucfg, now_utc, book_n)
+    if kind == "update":
+        changes["new"] += [r for r in new_rows if r["verdict"] == "passed"]
     save_ideas(sd, rows)
     asks, vrows = [], []
     try:
@@ -1949,6 +2010,135 @@ def run(sd, cfg, client=None, today=None, now_utc=None, claude=None, bars_fn=Non
                                and (before.get(v["symbol"]) or {}).get("verdict") != v.get("verdict")]
         if changes["dropped"] or changes["new"] or changes["verdicts"]:   # the update speaks only when something changed
             push(M.news_update(doc, changes), once_key="news-update-" + doc["day"])
+    return doc
+
+
+# ---------------------------------------------------------------- the weekend review (Sunday evening)
+
+def read_weekend(sd):
+    doc = _read(weekend_path(sd), None)
+    return doc if isinstance(doc, dict) else {}
+
+
+def _weekend_fail(sd, doc, e, client, say, ran_on):
+    why = _t212().scrub(str(e), getattr(client, "_secrets", ()))[:300] if client is not None else str(e)[:300]
+    limit = bool(getattr(e, "limit", False))
+    doc = dict(doc, status="failed", at=int(_now()), error=why, limit=limit)
+    doc.pop("pid", None)
+    _write(weekend_path(sd), doc)
+    log_run(sd, day=ran_on, for_day=doc.get("for_day"), kind=WEEKEND, status="failed", error=why, limit=limit)
+    say("NEWS WEEKEND RUN FAILED (%s)%s: no ideas from it. The next trading day's own review runs as usual." % (
+        why, " [the Claude plan's usage limit]" if limit else ""))
+    return doc
+
+
+def run_weekend(sd, cfg, client=None, now_utc=None, claude=None, bars_fn=None, say=None, force=False, rate=None):
+    """The weekend review (launchd: Sundays 19:00 UK). It asks Claude once, on a day the US market is closed,
+    and writes its ideas down for the NEXT trading day, checked by the same code as any idea
+    (check_ideas). It never buys and never places an order. Its ideas are "proposed": they show in that
+    day's 07:30 briefing, the pre-open update must keep each one, and only then may the 09:35 New York buy
+    step buy it, like a main review's idea. It gives no verdicts on holdings, no hot topics and no phone
+    message: the next trading day's 06:00 review does those.
+
+    Its own file, state/news/weekend.json (today.json still belongs to the last trading day). Returns that
+    document, or None when nothing was done. Never raises for a failed Claude run."""
+    D, T = _drift(), _t212()
+    require_demo(cfg)
+    s = settings(cfg)
+    say = say or (lambda text: print(text, flush=True))
+    now_utc = now_utc or datetime.datetime.utcfromtimestamp(_now())
+    real = _ny(now_utc).date()
+    bars_fn = bars_fn or D.daily_bars
+    if not s["enabled"]:
+        say("news: switched off (news.enabled false)")
+        return None
+    if D.is_trading_day(real) and not force:
+        say("news weekend: the US market is open today (%s), so the weekend review is not run: today's own "
+            "reviews cover it" % real.isoformat())
+        return None
+    try:
+        target = D.add_trading_days(real, 1)
+    except Exception as e:
+        say("news weekend: the next trading day is not known (%s): no run" % str(e)[:160])
+        return None
+    day, ran_on = target.isoformat(), real.isoformat()
+    old = read_weekend(sd)
+    if old.get("for_day") == day and not force:
+        dead = old.get("status") == "running" and _now() - float(old.get("started") or 0) > s["timeout_min"] * 60 + STALE_AFTER
+        if not dead:
+            say("news weekend: the review for %s %s" % (day, {
+                "ok": "is already done", "running": "is already running",
+                "failed": "already failed (run --force to try again)"}.get(old.get("status"), "has status %s" % old.get("status"))))
+            return old
+    doc = {"for_day": day, "ran_on": ran_on, "status": "running", "started": int(_now()), "pid": os.getpid()}
+    _write(weekend_path(sd), doc)
+    allowed, blocked, src = D.universe(cfg, sd)
+    if not allowed:
+        return _weekend_fail(sd, doc, NewsError("no tradable universe or allowed_tickers to pick from"), client, say, ran_on)
+    sym_of = {}
+    ucfg = _load("trader-scanner", "universe").apply(cfg, sd)[0]
+    for x in T.allowed_tickers(ucfg) or []:
+        if D.key(x) in allowed:
+            sym_of[D.key(x)] = str(x).upper()
+    rows = [r for r in load_ideas(sd) if not (r.get("day") == day and r.get("from") == WEEKEND)]   # a re-run replaces its own
+    try:
+        question = prompt(real, names_for(sd, sym_of.values()), s, topics=False, recent=recent_queries(sd, day),
+                          opens=target)
+        answer_text = (claude or run_claude)(question, s)
+        try:
+            with open(os.path.join(_dir(sd), "answer-%s-%s.txt" % (day, WEEKEND)), "w", encoding="utf-8") as fh:
+                fh.write(str(answer_text))
+        except OSError:
+            pass
+        web = getattr(answer_text, "web", None)
+        if not searched(web):
+            raise NewsError("the Claude run made no web search and opened no page (or left no record of any), so "
+                            "its answer was thrown away")
+        got = parse(answer_text)
+    except Exception as e:
+        return _weekend_fail(sd, doc, e, client, say, ran_on)
+    meta = getattr(answer_text, "meta", None)
+    if rate is None:
+        rate = _num((T._read_json(os.path.join(sd, "fx.json"), {}) or {}).get("usd_per_gbp"))
+        if not rate:
+            try:
+                rate = T.fetch_gbpusd()[0]
+            except Exception:
+                rate = None
+    acct, acct_note = None, "no Trading 212 keys here"
+    if client is not None and rate:
+        try:
+            acct = account(client, sd, rate)
+            acct_note = None
+        except Exception as e:
+            acct_note = T.scrub(str(e), client._secrets)[:120]
+    if acct_note:
+        say("news: the account could not be read (%s): no idea can pass the cash rules or the total-risk cap" % acct_note)
+    book_n = len([p for p in held_pages(sd) if p.get("strategy") == "news"])
+    if acct is not None:
+        book_n += count_book(rows, day, target, s, acct)
+    # trader-risk turns down any buy on a day the market is closed. These ideas are for `target`, so they are
+    # checked as of that morning (12:00 UTC is 07:00 or 08:00 New York). The buy step checks again, live.
+    as_of = datetime.datetime.combine(target, datetime.time(12, 0))
+    mine = check_ideas(got["ideas"], rows, target, WEEKEND, s, allowed, blocked, web, src, rate, acct, acct_note,
+                       bars_fn, ucfg, as_of, book_n)
+    save_ideas(sd, rows)
+    passed = [r for r in mine if r["verdict"] == "passed"]
+    doc = {"for_day": day, "ran_on": ran_on, "status": "ok", "at": int(_now()), "started": doc["started"],
+           "usage": meta, "web": web_note(web), "ideas": [r["symbol"] for r in passed],
+           "rejected": [{"symbol": r.get("symbol"), "why_not": r.get("why_not")} for r in mine if r["verdict"] != "passed"],
+           "notes": _text(got.get("notes")), "buying": s["buy_enabled"]}
+    _write(weekend_path(sd), doc)
+    log_run(sd, day=ran_on, for_day=day, kind=WEEKEND, status="ok", ideas=len(passed), rejected=len(mine) - len(passed),
+            usage=meta, web=web_note(web))
+    say("news weekend: %d idea%s for %s passed the checks (%s), %d rejected%s. Nothing is bought now: each is "
+        "looked at again before that day's open." % (
+            len(passed), "" if len(passed) == 1 else "s", day,
+            ", ".join("%s [%s]" % (r["symbol"], r.get("confidence")) for r in passed) or "none", len(mine) - len(passed),
+            "".join("; %s: %s" % (r["symbol"], r["why_not"]) for r in mine if r["verdict"] != "passed")))
+    say("news weekend: %d web search%s, %d page%s opened" % (
+        web.get("searches") or 0, "" if web.get("searches") == 1 else "es", len(web.get("opened") or []),
+        "" if len(web.get("opened") or []) == 1 else "s"))
     return doc
 
 
@@ -2147,6 +2337,11 @@ def show(sd):
                                                " (%s)" % (r.get("error") or r.get("why")),
                                                "" if not u else "; %ss, %s turns, %s tokens in, %s out" % (
                                                    u.get("seconds"), u.get("turns"), u.get("tokens_in"), u.get("tokens_out"))))
+    wk = read_weekend(sd)
+    if wk:
+        lines.append("  weekend review of %s for %s: %s%s%s" % (
+            wk.get("ran_on"), wk.get("for_day"), wk.get("status"), "" if not wk.get("error") else " (%s)" % wk["error"],
+            "" if wk.get("status") != "ok" else "; ideas: %s" % (", ".join(wk.get("ideas") or []) or "none")))
     for kind in KINDS:
         w = ((doc.get("runs") or {}).get(kind) or {}).get("web")
         if w:
@@ -2179,8 +2374,9 @@ def main(argv=None, environ=None):
     ap = argparse.ArgumentParser(description="The news strategy (demo; shadow unless news.buy_enabled).")
     ap.add_argument("cmd", choices=["run", "resolve", "show", "selftest"])
     ap.add_argument("--state-dir", default="trader")
-    ap.add_argument("--kind", choices=KINDS, default="main",
-                    help="main: the 06:00 UK review; update: the shorter look at 08:30 New York")
+    ap.add_argument("--kind", choices=RUN_KINDS, default="main",
+                    help="main: the 06:00 UK review; update: the shorter look at 08:30 New York; weekend: the "
+                         "Sunday 19:00 UK review, whose ideas are for the next trading day")
     ap.add_argument("--force", action="store_true", help="run again although today's run is done, at any hour")
     ap.add_argument("--no-info", action="store_true", help="skip the extra information step")
     a = ap.parse_args(argv)
@@ -2216,6 +2412,15 @@ def main(argv=None, environ=None):
         s = settings(cfg)
         now_utc = datetime.datetime.utcfromtimestamp(_now())
         day = _ny(now_utc).date()
+        if a.kind == WEEKEND:
+            net = _load("trader-broker", "netwait")
+            if s["enabled"] and (a.force or not _drift().is_trading_day(day)) and not net.online():
+                net.wait_online(time.sleep, _now, limit=10 * 60, log=lambda t: print("news: " + t), label="the news run")
+            doc = run_weekend(sd, cfg, client=client, force=a.force)
+            if doc and doc.get("status") == "ok" and doc.get("at") and not a.no_info and doc.get("ideas"):
+                n = add_info(sd, s, day=doc["for_day"])
+                print("news: extra information added to %d idea%s" % (n, "" if n == 1 else "s"))
+            return 0 if (doc is None or doc.get("status") in ("ok", "running")) else 1
         if s["enabled"] and _drift().is_trading_day(day) and (a.force or timing(a.kind, s, now_utc)[0] == "ok"):
             _doc, why = begin(sd, a.kind, day, s, a.force)        # marked first, so a second start stands down
             if why:
@@ -2236,12 +2441,17 @@ def main(argv=None, environ=None):
         print("news: %s" % e, file=sys.stderr)
         try:                                          # never leave today's run marked "running"
             doc = _read(today_path(sd), None)
+            wk = read_weekend(sd)
+            if a.kind == WEEKEND and wk.get("status") == "running" and wk.get("pid") == os.getpid():
+                _write(weekend_path(sd), dict(wk, status="failed", at=int(_now()), error=str(e)[:300]))
             mine = ((doc or {}).get("runs") or {}).get(a.kind) or {}
             if mine.get("status") == "running" and mine.get("pid") == os.getpid():
                 doc["runs"][a.kind] = {"status": "failed", "at": int(_now()), "error": str(e)[:300]}
                 _write(today_path(sd), doc)
         except Exception:
             pass
+        if a.kind == WEEKEND:                         # logged only: the next trading day's own review still runs
+            return 1
         try:
             T.phone_module().push(sd, _msgs(sd).news_failed(False), environ=env,
                                   once_key="news-failed-" + datetime.date.today().isoformat())

@@ -14,8 +14,8 @@ offline (fakes for Trading 212, Yahoo, Nasdaq, Telegram, launchd). Keep them pas
 **The two strategies that trade:**
 - **Drift** (post-earnings drift): buys EPS beats the morning after the report and holds 20 trading days
   (`drift.py`, `drift_buy.py`). Buying ON since 12 Nov.
-- **News** (the news feed): two scheduled `claude -p` web-research runs a day produce dated, sourced ideas
-  with a stop and a sell date (`news_ideas.py`). Buying ON since 17 Nov.
+- **News** (the news feed): two scheduled `claude -p` web-research runs a day, plus one on Sunday evening
+  (from 5 Dec), produce dated, sourced ideas with a stop and a sell date (`news_ideas.py`). Buying ON since 17 Nov.
 
 **Day trading is OFF.** `"autopilot": {"intraday_enabled": false}` (the owner's decision, evening of
 17 Nov): the ORB scan never runs. The ORB code, its tests and its limits are **still in the repo**, dormant,
@@ -29,7 +29,8 @@ strategy or a feed, add it to "The parts" and give it its own section. Known loo
 - removing the dormant ORB code, tests and limits
 - the entry timing shadow is built (22 Nov, price-based); changing WHEN or HOW drift and news buy is the owner's decision
 - a serious filing triggering the existing "sell it?" approval: proposed 22 Nov, not built
-- the holiday list in `trader-alerts/alerts.py` covers 2026 and 2027 only
+- the holiday list in `trader-alerts/alerts.py` covers 2026 and 2027 only (past it the Sunday news review does not run)
+- the Sunday news review: no catch-up if the Mac is off at 19:00, and it is not on the evening board
 
 ## The parts
 
@@ -51,7 +52,7 @@ strategy or a feed, add it to "The parts" and give it its own section. Known loo
 | `trader-broker/drift_buy.py` | drift **buying** (stage 3), only with `drift.buy_enabled` (ON since 12 Nov): the 09:33 buys, reservations, holdings lines, DRIFT SELL, the Friday drift section |
 | `trader-broker/holdings.py` | the **holdings record**: one page per buy (reason, stop, sell rule, result), the match and the open-risk sum. Broker-neutral: no broker code |
 | `trader-broker/holdings_t212.py` | Trading 212's side of the record: the account as a plain "view", and the daily match. **Read-only, report only** |
-| `trader-broker/news_ideas.py` | the **"news" strategy**: ideas from two scheduled `claude -p` runs a day, checked by the pack's rules, plus a verdict on every holding and the day's hot topics. Buys only with `news.buy_enabled` (ON since 17 Nov, see "News ideas") |
+| `trader-broker/news_ideas.py` | the **"news" strategy**: ideas from two scheduled `claude -p` runs a day and a Sunday evening one, checked by the pack's rules, plus a verdict on every holding and the day's hot topics. Buys only with `news.buy_enabled` (ON since 17 Nov, see "News ideas") |
 | `trader-broker/review.py` | the **daily review** of what is held, after the close. **Report only**: it says what it would sell or ask about (see "The daily review") |
 | `trader-broker/board.py` | the **evening strategy board**: one HTML page, a card per strategy, sent to the phone as a file after the review. **Report only** (see "The evening strategy board") |
 | `trader-broker/evidence.py` | **(mostly dormant: day trading)** evidence mode (forward test): signal log, virtual results, slippage, Friday report |
@@ -325,6 +326,27 @@ holdings record (`holdings.py`), never Trading 212 (except `hold_slippage.py`, w
     new ideas, and gives a verdict on every holding. **One short message only if something changed** (an
     idea dropped or added, or a holding's verdict turned to watch or sell; `messages.news_update`). An idea
     it does not mention is "unconfirmed".
+- **The weekend review (from 5 Dec 2026; `run --kind weekend`, `run_weekend`; launchd job `news-weekend`,
+  Sundays 19:00 UK):** one more `claude -p` run, the same command and the main prompt with a WEEKEND REVIEW
+  paragraph (the market is closed, the day it next opens, dates count from that day). No holdings, no hot topics.
+  - **It feeds the next trading day and buys nothing.** Its ideas are logged in `ideas.jsonl` with `day` = the
+    next trading day (Monday, or Tuesday after a Monday holiday), `from: "weekend"`, `state: "proposed"`. They
+    show in that day's 07:30 briefing ("From the weekend review"), even if that day's main review fails. That
+    day's 08:30 New York update must keep each one (`EARLIER`: it checks main and weekend ideas, and is told
+    to look at the news since the weekend for these); only a kept idea can be bought, at the usual 09:35 New
+    York step. No update, or an idea it drops or does not mention: never bought.
+  - The same checks by code as any idea (`check_ideas`, shared with the two daily runs; `count_book`), with
+    the last close before that day as the price. trader-risk refuses a buy on a closed day, so the ideas are
+    checked as of that day's morning; the buy step checks again live.
+  - Monday's main review is told which companies already have a weekend idea and cannot repeat one (a second
+    idea for the same company is rejected); it sees Sunday's searches in its "do not repeat" list.
+  - It only runs on a day the US market is closed (New York date), once per target day (`--force` by hand).
+    Its own file `trader/state/news/weekend.json`; `today.json` is not touched. `runs.jsonl` logs it under
+    Sunday's date with `for_day`.
+  - **No phone message, no verdicts, no sell request, no catch-up by the autopilot.** A failed run is only
+    logged (`news.log`, `weekend.json`): the next day's own reviews run as usual. The evening board does not
+    list the Sunday run (its ideas and any buy still appear).
+  - The weekday 06:00 and 12:30/13:30 jobs and their plists are unchanged.
 - **Proof of web searches** (`read_stream`, `searched`, `check_sources`): the run uses `--output-format
   stream-json --verbose`, which lists every tool call. From it: how many WebSearch and WebFetch calls, the
   pages web fetch really got ("opened"), and addresses only seen in search results. (The envelope's own
@@ -413,7 +435,7 @@ holdings record (`holdings.py`), never Trading 212 (except `hold_slippage.py`, w
   (`messages.hot_topics`), whether or not they led to an idea.
 - **Files** (`trader/state/news/`): `ideas.jsonl` (every idea, with `from`, `state`: proposed, kept,
   dropped, unconfirmed, new), `today.json` (with `runs.main` and `runs.update`, `verdicts`, `topics`),
-  `runs.jsonl`, `buys.jsonl`, `verdicts.jsonl`, `asks.json`.
+  `weekend.json` (the last Sunday review), `runs.jsonl`, `buys.jsonl`, `verdicts.jsonl`, `asks.json`.
 - **Settings** (in `news`): `buy_enabled`, `enabled`, `buy_at`, `main_at` (06:00 UK), `update_at` (08:30 New
   York), `timeout_min` (25), `update_timeout_min` (15), `model`, `update_model`, `max_ideas` (5 a run),
   `max_positions` (5), `atr_mult` (3), `atr_days` (14), `max_hold_days` (120), `max_days_after_event` (10),
@@ -423,7 +445,8 @@ holdings record (`holdings.py`), never Trading 212 (except `hold_slippage.py`, w
   holding an S&P 500 tracker.
 - **By hand:** `python3 trader-broker/news_ideas.py show|resolve|selftest`; `run --kind main|update --force`
   asks Claude again at any hour (a forced update after `buy_at` is never bought on).
-- **Tests:** `tests/test_news_ideas.py`, `tests/test_news_two_runs.py`, `tests/test_news_verdicts.py` (search
+- **Tests:** `tests/test_news_ideas.py`, `tests/test_news_two_runs.py`, `tests/test_news_weekend.py` (the Sunday
+  review: nothing bought before the update keeps it), `tests/test_news_verdicts.py` (search
   proof, the confidence setting, verdicts, the approval step, the guard's sale, topics). `tests/test_news.py`
   is the older trader-news tool. A fake Claude answer in a test must carry a search record
   (`test_news_ideas.searched`).
@@ -741,6 +764,7 @@ per-trade cap and the Time Machine confidence bands are **dormant: day trading**
 | `t212-guard` | weekdays 13:00 UK | `run-guard.sh`: `t212.py budget --apply`, then `guard --watch` from the 09:30 open to 16:00 New York |
 | `briefing` | weekdays 07:30 UK | `run-briefing.sh`: the briefing; skips US holidays; retries its send for 30 min |
 | `news` | weekdays 06:00 UK | `run-news.sh run --kind main`: the main Claude review, the checks, the log; its ideas go into the 07:30 briefing (log: `trader/logs/news.log`). Never an order |
+| `news-weekend` | Sundays 19:00 UK | `run-news.sh run --kind weekend`: the weekend review. Its ideas are written down for the next US trading day and go into that day's 07:30 briefing; that day's update must keep one before it can be bought at 09:35 New York. No message. Never an order |
 | `news-update` | weekdays 12:30 and 13:30 UK | `run-news.sh run --kind update`: the update at 08:30 New York (the start before 08:30 New York does nothing). One short message only if something changed. Never an order |
 
 The guard (`t212-guard`) also sells, from 09:35 New York, any holding whose sale the owner approved on the phone.
